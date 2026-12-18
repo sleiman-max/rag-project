@@ -7,4 +7,5 @@ langchain-google-genai==4.5.0
 sentence-transformers==6.3.0
 pypdf==7.1.0
 python-dotenv==1.2.4
-
+flask
+gunicorn
