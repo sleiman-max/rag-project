@@ -193,10 +193,12 @@ def home():
 
             try:
                 # Retrieve relevant document chunks
+                print("STEP A: Starting similarity search", flush=True)
                 results = vector_store.similarity_search(
                     question,
                     k=2
                 )
+                print("STEP B: Similarity search completed", flush=True)
 
                 context = "\n\n".join(
                     document.page_content
@@ -224,7 +226,9 @@ Answer:
 """
 
                 # Generate answer
+                print("STEP C: Sending prompt to Gemini", flush=True)
                 response = llm.invoke(prompt)
+                print("STEP D: Gemini responded", flush=True)
                 content = response.content
 
                 # Convert response into clean text
