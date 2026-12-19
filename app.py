@@ -193,12 +193,18 @@ def home():
 
             try:
                 # Retrieve relevant document chunks
-                print("STEP A: Starting similarity search", flush=True)
-                results = vector_store.similarity_search(
-                    question,
-                    k=2
-                )
-                print("STEP B: Similarity search completed", flush=True)
+               print("STEP A: Starting query embedding", flush=True)
+
+query_embedding = embeddings.embed_query(question)
+
+print("STEP A2: Query embedding generated", flush=True)
+
+results = vector_store.similarity_search_by_vector(
+    query_embedding,
+    k=2
+)
+
+print("STEP B: Similarity search completed", flush=True)
 
                 context = "\n\n".join(
                     document.page_content
