@@ -56,8 +56,7 @@ print(f"Created {len(chunks)} chunks.")
 
 # 3. Create Google embeddings
 embeddings = GoogleGenerativeAIEmbeddings(
-    model="gemini-embedding-001",
-    request_options={"timeout": 30000}
+    model="gemini-embedding-001"
 )
 
 # 4. Create Chroma vector database
