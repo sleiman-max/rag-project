@@ -1,15 +1,13 @@
-import numpy as np
+
 import os
 import logging
+import math
 from pathlib import Path
 
+from flask import Flask, request, render_template_string
 from dotenv import load_dotenv
-from flask import Flask, request, render_template_string, jsonify
 
-from langchain_community.document_loaders import (
-    DirectoryLoader,
-    TextLoader,
-)
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import (
     GoogleGenerativeAIEmbeddings,
@@ -30,39 +28,41 @@ load_dotenv(BASE_DIR / ".env")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
 if not GOOGLE_API_KEY:
-    raise RuntimeError("GOOGLE_API_KEY is missing.")
+    raise ValueError("GOOGLE_API_KEY is missing.")
 
 app = Flask(__name__)
-app.logger.setLevel(logging.INFO)
+
+logging.basicConfig(level=logging.INFO)
 
 
 # --------------------------------------------------
-# 2. LOAD COMPANY DOCUMENTS
+# 2. LOAD DOCUMENTS
 # --------------------------------------------------
 
-if not DOCUMENTS_PATH.exists():
-    raise FileNotFoundError(
-        f"Documents folder not found: {DOCUMENTS_PATH}"
-    )
+documents = []
 
-loader = DirectoryLoader(
-    str(DOCUMENTS_PATH),
-    glob="**/*.txt",
-    loader_cls=TextLoader,
-    loader_kwargs={"encoding": "utf-8"},
-)
+if DOCUMENTS_PATH.exists():
+    for file_path in DOCUMENTS_PATH.rglob("*.txt"):
+        try:
+            content = file_path.read_text(encoding="utf-8")
 
-documents = loader.load()
+            if content.strip():
+                documents.append(
+                    Document(
+                        page_content=content,
+                        metadata={"source": str(file_path)}
+                    )
+                )
+
+        except Exception:
+            app.logger.exception(
+                "Failed to load document: %s", file_path
+            )
 
 if not documents:
-    raise RuntimeError(
-        "No .txt documents were found in the documents folder."
-    )
+    raise ValueError("No text documents found in the documents folder.")
 
-print(
-    f"Loaded {len(documents)} document(s).",
-    flush=True,
-)
+app.logger.info("Loaded %s document(s).", len(documents))
 
 
 # --------------------------------------------------
@@ -71,30 +71,27 @@ print(
 
 text_splitter = RecursiveCharacterTextSplitter(
     chunk_size=500,
-    chunk_overlap=50,
+    chunk_overlap=50
 )
 
 chunks = text_splitter.split_documents(documents)
 
 if not chunks:
-    raise RuntimeError("Document splitting produced no chunks.")
+    raise ValueError("Document splitting produced no chunks.")
 
-print(
-    f"Created {len(chunks)} chunks.",
-    flush=True,
-)
+app.logger.info("Created %s chunks.", len(chunks))
 
 
 # --------------------------------------------------
-# 4. CREATE GOOGLE EMBEDDINGS
+# 4. INITIALIZE GOOGLE EMBEDDINGS
 # --------------------------------------------------
 
 embeddings = GoogleGenerativeAIEmbeddings(
     model="gemini-embedding-001",
-    google_api_key=GOOGLE_API_KEY,
+    google_api_key=GOOGLE_API_KEY
 )
 
-print("Google embeddings initialized.", flush=True)
+app.logger.info("Google embeddings initialized.")
 
 
 # --------------------------------------------------
@@ -104,80 +101,68 @@ print("Google embeddings initialized.", flush=True)
 vector_store = Chroma.from_documents(
     documents=chunks,
     embedding=embeddings,
-    collection_name="company_information",
+    collection_name="company_information"
 )
 
-print("Documents stored in ChromaDB.", flush=True)
+app.logger.info("Documents stored in ChromaDB.")
 
 
 # --------------------------------------------------
 # 6. INITIALIZE GEMINI CHAT MODEL
 # --------------------------------------------------
 
-chat_model = ChatGoogleGenerativeAI(
+llm = ChatGoogleGenerativeAI(
     model="gemini-flash-lite-latest",
     temperature=0,
-    google_api_key=GOOGLE_API_KEY,
+    google_api_key=GOOGLE_API_KEY
 )
 
-print("Gemini chat model initialized.", flush=True)
+app.logger.info("Gemini chat model initialized.")
 
 
 # --------------------------------------------------
-# 7. WEBSITE HTML
+# 7. HTML PAGE
 # --------------------------------------------------
 
 HTML_PAGE = """
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tech Solutions Lebanon - AI Assistant</title>
 
-    <title>Tech Solutions Lebanon</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <style>
-        * {
-            box-sizing: border-box;
-        }
-
         body {
-            margin: 0;
-            padding: 40px 20px;
             font-family: Arial, sans-serif;
-            background: #f4f6f9;
-            color: #222;
+            background: #f3f4f6;
+            margin: 0;
+            padding: 30px 15px;
         }
 
         .container {
-            max-width: 700px;
-            margin: 50px auto;
-            padding: 35px;
+            max-width: 750px;
+            margin: 40px auto;
             background: white;
+            padding: 30px;
             border-radius: 12px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+            box-shadow: 0 3px 15px rgba(0,0,0,0.08);
         }
 
         h1 {
-            margin-top: 0;
             color: #172554;
             text-align: center;
         }
 
-        .subtitle {
+        .description {
             text-align: center;
             color: #666;
-            margin-bottom: 30px;
-        }
-
-        label {
-            display: block;
-            margin-bottom: 10px;
-            font-weight: bold;
+            margin-bottom: 25px;
         }
 
         textarea {
             width: 100%;
+            box-sizing: border-box;
             min-height: 110px;
             padding: 14px;
             border: 1px solid #ccc;
@@ -188,8 +173,8 @@ HTML_PAGE = """
 
         button {
             width: 100%;
-            margin-top: 15px;
             padding: 14px;
+            margin-top: 12px;
             background: #2563eb;
             color: white;
             border: none;
@@ -202,86 +187,55 @@ HTML_PAGE = """
             background: #1d4ed8;
         }
 
-        button:disabled {
-            background: #888;
-            cursor: not-allowed;
-        }
-
         .answer {
             margin-top: 25px;
             padding: 20px;
             background: #eff6ff;
-            border-left: 4px solid #2563eb;
             border-radius: 8px;
-            white-space: pre-wrap;
             line-height: 1.6;
+            white-space: pre-wrap;
         }
 
         .error {
             background: #fef2f2;
-            border-left-color: #dc2626;
-        }
-
-        .hidden {
-            display: none;
+            color: #991b1b;
         }
     </style>
 </head>
 
 <body>
 
-    <div class="container">
+<div class="container">
 
-        <h1>Tech Solutions Lebanon</h1>
+    <h1>Tech Solutions Lebanon</h1>
 
-        <p class="subtitle">
-            Ask us anything about our company and services.
-        </p>
+    <p class="description">
+        Ask our AI assistant a question about our company and services.
+    </p>
 
-        <form method="POST" id="question-form">
+    <form method="POST">
 
-            <label for="question">
-                Your question
-            </label>
+        <textarea
+            name="question"
+            placeholder="Ask your question here..."
+            required
+        >{{ question }}</textarea>
 
-            <textarea
-                id="question"
-                name="question"
-                placeholder="Ask your question here..."
-                required
-            >{{ question }}</textarea>
+        <button type="submit">Ask AI Assistant</button>
 
-            <button type="submit" id="submit-button">
-                Ask Question
-            </button>
+    </form>
 
-        </form>
+    {% if answer %}
+        <div class="answer {% if error %}error{% endif %}">
+            <strong>
+                {% if error %}Error:{% else %}Answer:{% endif %}
+            </strong>
 
-        {% if answer %}
-            <div class="answer">
-                <strong>Answer:</strong>
-                <p>{{ answer }}</p>
-            </div>
-        {% endif %}
+            <p>{{ answer }}</p>
+        </div>
+    {% endif %}
 
-        {% if error %}
-            <div class="answer error">
-                {{ error }}
-            </div>
-        {% endif %}
-
-    </div>
-
-    <script>
-        document.getElementById("question-form").addEventListener(
-            "submit",
-            function () {
-                const button = document.getElementById("submit-button");
-                button.disabled = true;
-                button.textContent = "Processing...";
-            }
-        );
-    </script>
+</div>
 
 </body>
 </html>
@@ -289,32 +243,32 @@ HTML_PAGE = """
 
 
 # --------------------------------------------------
-# 8. EXTRACT GEMINI RESPONSE TEXT
+# 8. MANUAL COSINE SIMILARITY
 # --------------------------------------------------
 
-def extract_response_text(content):
+def cosine_similarity(vector_a, vector_b):
 
-    if isinstance(content, str):
-        return content
+    dot_product = sum(
+        float(a) * float(b)
+        for a, b in zip(vector_a, vector_b)
+    )
 
-    if isinstance(content, list):
-        text_parts = []
+    magnitude_a = math.sqrt(
+        sum(float(a) ** 2 for a in vector_a)
+    )
 
-        for item in content:
-            if isinstance(item, str):
-                text_parts.append(item)
+    magnitude_b = math.sqrt(
+        sum(float(b) ** 2 for b in vector_b)
+    )
 
-            elif isinstance(item, dict):
-                if item.get("type") == "text":
-                    text_parts.append(item.get("text", ""))
+    if magnitude_a == 0 or magnitude_b == 0:
+        return 0.0
 
-        return "\n".join(text_parts)
-
-    return str(content)
+    return dot_product / (magnitude_a * magnitude_b)
 
 
 # --------------------------------------------------
-# 9. MAIN WEBSITE ROUTE
+# 9. MAIN QUESTION ROUTE
 # --------------------------------------------------
 
 @app.route("/", methods=["GET", "POST"])
@@ -322,159 +276,177 @@ def home():
 
     question = ""
     answer = ""
-    error = ""
+    error = False
 
     if request.method == "POST":
 
         question = request.form.get("question", "").strip()
 
         if not question:
-            error = "Please enter a question."
+            answer = "Please enter a question."
+            error = True
 
             return render_template_string(
                 HTML_PAGE,
                 question=question,
                 answer=answer,
-                error=error,
+                error=error
             )
 
         try:
 
-            # Generate the question embedding
-            print(
-                "STEP A: Starting query embedding",
-                flush=True,
-            )
+            # STEP A: Generate question embedding
+
+            app.logger.info("STEP A: Starting query embedding")
 
             query_embedding = embeddings.embed_query(question)
 
-            print(
-                "STEP A2: Query embedding generated",
-                flush=True,
+            app.logger.info("STEP A2: Query embedding generated")
+
+            # STEP B: Retrieve stored documents and embeddings
+
+            app.logger.info(
+                "STEP B: Retrieving stored documents from ChromaDB"
             )
 
-            # Search ChromaDB directly
-            print(
-                "STEP B: Starting direct ChromaDB query",
-                flush=True,
+            stored_data = vector_store._collection.get(
+                include=["documents", "embeddings"]
             )
 
-# Retrieve stored documents and embeddings without using ChromaDB's query()
-stored_data = vector_store._collection.get(
-    include=["documents", "embeddings"]
-)
+            stored_documents = stored_data.get("documents") or []
+            stored_embeddings = stored_data.get("embeddings")
 
-stored_embeddings = np.asarray(
-    stored_data["embeddings"],
-    dtype=np.float32
-)
+            if stored_embeddings is None or not stored_documents:
+                raise ValueError(
+                    "ChromaDB returned no stored documents or embeddings."
+                )
 
-query_vector = np.asarray(query_embedding, dtype=np.float32)
-
-# Calculate cosine similarity
-denominators = (
-    np.linalg.norm(stored_embeddings, axis=1)
-    * np.linalg.norm(query_vector)
-)
-
-similarities = np.divide(
-    stored_embeddings @ query_vector,
-    denominators,
-    out=np.zeros_like(denominators),
-    where=denominators != 0
-)
-
-# Select the two most relevant documents
-top_indices = np.argsort(similarities)[::-1][:2]
-
-retrieved_documents = [
-    stored_data["documents"][int(i)]
-    for i in top_indices
-    if stored_data["documents"][int(i)]
-]
-
-app.logger.info(
-    "STEP B2: Manual similarity search completed. Retrieved %s documents.",
-    len(retrieved_documents)
-)
-
-            print(
-                "STEP B2: Direct ChromaDB query completed",
-                flush=True,
+            app.logger.info(
+                "STEP B2: Retrieved %s stored documents",
+                len(stored_documents)
             )
 
-            documents_found = (
-                search_results.get("documents", [[]])[0]
+            # STEP C: Calculate similarity manually
+
+            app.logger.info(
+                "STEP C: Calculating document similarities"
             )
 
-            print(
-                f"STEP B3: Retrieved {len(documents_found)} document(s)",
-                flush=True,
+            scored_documents = []
+
+            for index, stored_embedding in enumerate(stored_embeddings):
+
+                similarity = cosine_similarity(
+                    query_embedding,
+                    stored_embedding
+                )
+
+                scored_documents.append(
+                    (similarity, stored_documents[index])
+                )
+
+            scored_documents.sort(
+                key=lambda item: item[0],
+                reverse=True
             )
 
-            # Build context from retrieved documents
-            context = "\n\n".join(
+            top_documents = scored_documents[:2]
+
+            retrieved_documents = [
                 document
-                for document in documents_found
+                for similarity, document in top_documents
                 if document
+            ]
+
+            app.logger.info(
+                "STEP C2: Selected %s relevant documents",
+                len(retrieved_documents)
             )
 
-            # Do not invent information
-            if not context.strip():
+            # STEP D: Build context
 
-                answer = (
-                    "I don't have that information in my "
-                    "company knowledge base."
+            if not retrieved_documents:
+
+                context = (
+                    "I don't have that information "
+                    "in my company knowledge base."
                 )
 
             else:
 
-                # Prepare the prompt
-                prompt = f"""
-You are the customer support assistant for Tech Solutions Lebanon.
+                context = "\n\n".join(retrieved_documents)
 
-Answer the user's question using ONLY the information in the
-COMPANY KNOWLEDGE BASE below.
+            # STEP E: Ask Gemini
 
-Rules:
-1. Do not invent information.
-2. Do not make assumptions.
-3. Do not introduce services, prices, policies, or contact details
-   that are not explicitly present in the knowledge base.
-4. If the answer is not available in the knowledge base, respond
-   exactly with:
-   I don't have that information in my company knowledge base.
-5. Keep your answer clear and concise.
+            app.logger.info(
+                "STEP D: Sending question to Gemini"
+            )
+
+            prompt = f"""
+You are the official AI assistant for Tech Solutions Lebanon.
+
+Answer the user's question using ONLY the company knowledge base
+provided below.
+
+STRICT RULES:
+
+1. Never invent company information.
+2. Never invent prices, services, policies, or contact details.
+3. If the answer is not present in the knowledge base, respond EXACTLY:
+
+I don't have that information in my company knowledge base.
+
+4. Keep answers clear and concise.
+5. Do not use outside knowledge to answer company questions.
 
 COMPANY KNOWLEDGE BASE:
+
 {context}
 
 USER QUESTION:
+
 {question}
 
 ANSWER:
 """
 
-                # Send prompt to Gemini
-                print(
-                    "STEP C: Sending question to Gemini",
-                    flush=True,
-                )
+            response = llm.invoke(prompt)
 
-                response = chat_model.invoke(prompt)
+            # STEP F: Extract Gemini response
 
-                print(
-                    "STEP D: Gemini response received",
-                    flush=True,
-                )
+            answer_content = response.content
 
-                answer = extract_response_text(response.content)
+            if isinstance(answer_content, str):
 
-                if not answer.strip():
-                    answer = (
-                        "I don't have that information in my "
-                        "company knowledge base."
-                    )
+                answer = answer_content
+
+            elif isinstance(answer_content, list):
+
+                answer_parts = []
+
+                for item in answer_content:
+
+                    if isinstance(item, dict):
+                        text_part = item.get("text")
+
+                        if text_part:
+                            answer_parts.append(text_part)
+
+                    elif isinstance(item, str):
+                        answer_parts.append(item)
+
+                answer = "\n".join(answer_parts)
+
+            else:
+
+                answer = str(answer_content)
+
+            if not answer.strip():
+                raise ValueError("Gemini returned an empty response.")
+
+            app.logger.info(
+                "STEP E: Gemini response received successfully"
+            )
 
         except Exception:
 
@@ -482,36 +454,32 @@ ANSWER:
                 "ERROR: Failed to process the question."
             )
 
-            error = (
-                "Sorry, something went wrong while answering "
-                "your question. Please try again."
+            answer = (
+                "An error occurred while processing your question. "
+                "Please try again."
             )
 
-        return render_template_string(
-            HTML_PAGE,
-            question=question,
-            answer=answer,
-            error=error,
-        )
+            error = True
 
     return render_template_string(
         HTML_PAGE,
         question=question,
         answer=answer,
-        error=error,
+        error=error
     )
 
 
 # --------------------------------------------------
-# 10. HEALTH CHECK ROUTE
+# 10. HEALTH CHECK
 # --------------------------------------------------
 
 @app.route("/health", methods=["GET"])
 def health():
 
-    return jsonify({
-        "status": "ok"
-    }), 200
+    return {
+        "status": "ok",
+        "message": "RAG application is running."
+    }, 200
 
 
 # --------------------------------------------------
@@ -525,5 +493,5 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=port,
-        debug=False,
+        debug=False
     )
