@@ -31,7 +31,6 @@ if not GOOGLE_API_KEY:
     raise ValueError("GOOGLE_API_KEY is missing.")
 
 app = Flask(__name__)
-
 logging.basicConfig(level=logging.INFO)
 
 
@@ -108,7 +107,28 @@ app.logger.info("Documents stored in ChromaDB.")
 
 
 # --------------------------------------------------
-# 6. INITIALIZE GEMINI CHAT MODEL
+# 6. CACHE DOCUMENT EMBEDDINGS IN MEMORY
+# --------------------------------------------------
+
+app.logger.info("Creating in-memory document embedding cache.")
+
+chunk_texts = [
+    chunk.page_content for chunk in chunks
+]
+
+document_embeddings = embeddings.embed_documents(chunk_texts)
+
+if len(document_embeddings) != len(chunk_texts):
+    raise ValueError("Document embedding count does not match chunk count.")
+
+app.logger.info(
+    "In-memory cache ready with %s document embeddings.",
+    len(document_embeddings)
+)
+
+
+# --------------------------------------------------
+# 7. INITIALIZE GEMINI CHAT MODEL
 # --------------------------------------------------
 
 llm = ChatGoogleGenerativeAI(
@@ -121,7 +141,7 @@ app.logger.info("Gemini chat model initialized.")
 
 
 # --------------------------------------------------
-# 7. HTML PAGE
+# 8. HTML PAGE
 # --------------------------------------------------
 
 HTML_PAGE = """
@@ -129,7 +149,6 @@ HTML_PAGE = """
 <html>
 <head>
     <title>Tech Solutions Lebanon - AI Assistant</title>
-
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <style>
@@ -204,46 +223,44 @@ HTML_PAGE = """
 </head>
 
 <body>
+    <div class="container">
 
-<div class="container">
+        <h1>Tech Solutions Lebanon</h1>
 
-    <h1>Tech Solutions Lebanon</h1>
+        <p class="description">
+            Ask our AI assistant a question about our company and services.
+        </p>
 
-    <p class="description">
-        Ask our AI assistant a question about our company and services.
-    </p>
+        <form method="POST">
 
-    <form method="POST">
+            <textarea
+                name="question"
+                placeholder="Ask your question here..."
+                required
+            >{{ question }}</textarea>
 
-        <textarea
-            name="question"
-            placeholder="Ask your question here..."
-            required
-        >{{ question }}</textarea>
+            <button type="submit">Ask AI Assistant</button>
 
-        <button type="submit">Ask AI Assistant</button>
+        </form>
 
-    </form>
+        {% if answer %}
+            <div class="answer {% if error %}error{% endif %}">
+                <strong>
+                    {% if error %}Error:{% else %}Answer:{% endif %}
+                </strong>
 
-    {% if answer %}
-        <div class="answer {% if error %}error{% endif %}">
-            <strong>
-                {% if error %}Error:{% else %}Answer:{% endif %}
-            </strong>
+                <p>{{ answer }}</p>
+            </div>
+        {% endif %}
 
-            <p>{{ answer }}</p>
-        </div>
-    {% endif %}
-
-</div>
-
+    </div>
 </body>
 </html>
 """
 
 
 # --------------------------------------------------
-# 8. MANUAL COSINE SIMILARITY
+# 9. COSINE SIMILARITY
 # --------------------------------------------------
 
 def cosine_similarity(vector_a, vector_b):
@@ -268,7 +285,7 @@ def cosine_similarity(vector_a, vector_b):
 
 
 # --------------------------------------------------
-# 9. MAIN QUESTION ROUTE
+# 10. MAIN QUESTION ROUTE
 # --------------------------------------------------
 
 @app.route("/", methods=["GET", "POST"])
@@ -295,7 +312,7 @@ def home():
 
         try:
 
-            # STEP A: Generate question embedding
+            # STEP A: Embed the user's question
 
             app.logger.info("STEP A: Starting query embedding")
 
@@ -303,38 +320,17 @@ def home():
 
             app.logger.info("STEP A2: Query embedding generated")
 
-            # STEP B: Retrieve stored documents and embeddings
+            # STEP B: Compare against cached document embeddings
+            # No ChromaDB retrieval call is made here.
 
             app.logger.info(
-                "STEP B: Retrieving stored documents from ChromaDB"
-            )
-
-            stored_data = vector_store._collection.get(
-                include=["documents", "embeddings"]
-            )
-
-            stored_documents = stored_data.get("documents") or []
-            stored_embeddings = stored_data.get("embeddings")
-
-            if stored_embeddings is None or not stored_documents:
-                raise ValueError(
-                    "ChromaDB returned no stored documents or embeddings."
-                )
-
-            app.logger.info(
-                "STEP B2: Retrieved %s stored documents",
-                len(stored_documents)
-            )
-
-            # STEP C: Calculate similarity manually
-
-            app.logger.info(
-                "STEP C: Calculating document similarities"
+                "STEP B: Comparing against %s cached embeddings",
+                len(document_embeddings)
             )
 
             scored_documents = []
 
-            for index, stored_embedding in enumerate(stored_embeddings):
+            for index, stored_embedding in enumerate(document_embeddings):
 
                 similarity = cosine_similarity(
                     query_embedding,
@@ -342,8 +338,10 @@ def home():
                 )
 
                 scored_documents.append(
-                    (similarity, stored_documents[index])
+                    (similarity, chunk_texts[index])
                 )
+
+            # STEP C: Select the two most relevant chunks
 
             scored_documents.sort(
                 key=lambda item: item[0],
@@ -359,7 +357,7 @@ def home():
             ]
 
             app.logger.info(
-                "STEP C2: Selected %s relevant documents",
+                "STEP C: Selected %s relevant chunks",
                 len(retrieved_documents)
             )
 
@@ -378,9 +376,7 @@ def home():
 
             # STEP E: Ask Gemini
 
-            app.logger.info(
-                "STEP D: Sending question to Gemini"
-            )
+            app.logger.info("STEP D: Sending question to Gemini")
 
             prompt = f"""
 You are the official AI assistant for Tech Solutions Lebanon.
@@ -470,7 +466,7 @@ ANSWER:
 
 
 # --------------------------------------------------
-# 10. HEALTH CHECK
+# 11. HEALTH CHECK
 # --------------------------------------------------
 
 @app.route("/health", methods=["GET"])
@@ -483,7 +479,7 @@ def health():
 
 
 # --------------------------------------------------
-# 11. START APPLICATION
+# 12. START APPLICATION
 # --------------------------------------------------
 
 if __name__ == "__main__":
