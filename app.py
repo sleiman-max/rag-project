@@ -1,136 +1,200 @@
 
 import os
-import shutil
 from pathlib import Path
 
-from flask import Flask, request, render_template_string
 from dotenv import load_dotenv
-
+from flask import Flask, render_template_string, request
 from langchain_community.document_loaders import DirectoryLoader, TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 from langchain_google_genai import (
-    GoogleGenerativeAIEmbeddings,
     ChatGoogleGenerativeAI,
+    GoogleGenerativeAIEmbeddings,
 )
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# Load environment variables
-load_dotenv()
 
-# Initialize Flask
+# ==========================================
+# 1. ENVIRONMENT VARIABLES
+# ==========================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+load_dotenv(BASE_DIR / ".env")
+
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+
+if not GOOGLE_API_KEY:
+    raise RuntimeError(
+        "GOOGLE_API_KEY is missing. Add it to your .env file "
+        "or to your Render environment variables."
+    )
+
+
+# ==========================================
+# 2. FLASK CONFIGURATION
+# ==========================================
+
 app = Flask(__name__)
 
-# Configuration
-DOCUMENTS_PATH = Path("documents")
-CHROMA_PATH = "./chroma_db"
+DOCUMENTS_PATH = BASE_DIR / "documents"
+
 COLLECTION_NAME = "company_information"
 
-# Check API key
-if not os.getenv("GOOGLE_API_KEY"):
-    raise ValueError("GOOGLE_API_KEY is missing.")
+FALLBACK_ANSWER = (
+    "I don't have that information in my company knowledge base."
+)
 
-# 1. Load company documents
+
+# ==========================================
+# 3. LOAD KNOWLEDGE-BASE DOCUMENTS
+# ==========================================
+
+if not DOCUMENTS_PATH.exists():
+    raise FileNotFoundError(
+        f"Documents folder not found: {DOCUMENTS_PATH}"
+    )
+
 loader = DirectoryLoader(
     str(DOCUMENTS_PATH),
     glob="**/*.txt",
     loader_cls=TextLoader,
-    loader_kwargs={"encoding": "utf-8"}
+    loader_kwargs={"encoding": "utf-8"},
 )
 
 documents = loader.load()
 
 if not documents:
-    raise ValueError("No documents found in the documents folder.")
+    raise RuntimeError(
+        "No .txt documents were found in the documents folder."
+    )
 
-print(f"Loaded {len(documents)} document(s).")
+print(f"Loaded {len(documents)} document(s).", flush=True)
 
-# 2. Split documents into chunks
+
+# ==========================================
+# 4. SPLIT DOCUMENTS INTO CHUNKS
+# ==========================================
+
 text_splitter = RecursiveCharacterTextSplitter(
     chunk_size=500,
-    chunk_overlap=50
+    chunk_overlap=50,
 )
 
 chunks = text_splitter.split_documents(documents)
 
-print(f"Created {len(chunks)} chunks.")
+if not chunks:
+    raise RuntimeError(
+        "No text chunks were created from the documents."
+    )
 
-# 3. Create Google embeddings
+print(f"Created {len(chunks)} chunks.", flush=True)
+
+
+# ==========================================
+# 5. CREATE GOOGLE EMBEDDINGS
+# ==========================================
+
 embeddings = GoogleGenerativeAIEmbeddings(
-    model="gemini-embedding-001"
+    model="gemini-embedding-001",
+    google_api_key=GOOGLE_API_KEY,
 )
 
-# 4. Create Chroma vector database
-if Path(CHROMA_PATH).exists():
-    shutil.rmtree(CHROMA_PATH)
+
+# ==========================================
+# 6. STORE DOCUMENTS IN CHROMADB
+# ==========================================
 
 vector_store = Chroma.from_documents(
     documents=chunks,
     embedding=embeddings,
     collection_name=COLLECTION_NAME,
-    persist_directory=CHROMA_PATH
 )
 
-print("Documents stored in ChromaDB.")
+print("Documents stored in ChromaDB.", flush=True)
 
-# 5. Initialize Gemini chat model
-llm = ChatGoogleGenerativeAI(
+
+# ==========================================
+# 7. INITIALIZE GEMINI CHAT MODEL
+# ==========================================
+
+chat_model = ChatGoogleGenerativeAI(
     model="gemini-flash-lite-latest",
-    temperature=0
+    temperature=0,
+    google_api_key=GOOGLE_API_KEY,
 )
 
-# 6. Website HTML
-HTML = """
+
+# ==========================================
+# 8. WEBSITE HTML
+# ==========================================
+
+HTML_PAGE = """
 <!DOCTYPE html>
-<html>
+<html lang="en">
+
 <head>
-    <title>Tech Solutions Lebanon AI Assistant</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>Tech Solutions Lebanon - AI Assistant</title>
 
     <style>
+
+        * {
+            box-sizing: border-box;
+        }
+
         body {
-            font-family: Arial, sans-serif;
-            background: #f4f6f8;
             margin: 0;
-            padding: 30px 15px;
+            padding: 40px 16px;
+            font-family: Arial, sans-serif;
+            background: #f3f4f6;
+            color: #1f2937;
         }
 
         .container {
-            max-width: 700px;
-            margin: auto;
+            max-width: 720px;
+            margin: 0 auto;
+            padding: 32px;
             background: white;
-            padding: 25px;
             border-radius: 12px;
-            box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+            box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
         }
 
         h1 {
-            color: #222;
-            text-align: center;
+            margin-top: 0;
+            color: #111827;
         }
 
-        p {
-            color: #666;
-            text-align: center;
+        .subtitle {
+            color: #6b7280;
         }
 
-        textarea {
+        label {
+            display: block;
+            margin: 24px 0 8px;
+            font-weight: bold;
+        }
+
+        input {
             width: 100%;
-            box-sizing: border-box;
-            padding: 12px;
-            border: 1px solid #ccc;
+            padding: 14px;
+            border: 1px solid #d1d5db;
             border-radius: 8px;
             font-size: 16px;
-            resize: vertical;
         }
 
         button {
-            width: 100%;
-            margin-top: 12px;
-            padding: 13px;
-            background: #2563eb;
-            color: white;
+            margin-top: 14px;
+            padding: 12px 20px;
             border: none;
             border-radius: 8px;
+            background: #2563eb;
+            color: white;
             font-size: 16px;
             cursor: pointer;
         }
@@ -140,45 +204,73 @@ HTML = """
         }
 
         .answer {
-            margin-top: 25px;
+            margin-top: 24px;
             padding: 18px;
-            background: #f0f4ff;
             border-radius: 8px;
+            background: #eff6ff;
             white-space: pre-wrap;
             line-height: 1.6;
         }
+
     </style>
+
 </head>
 
 <body>
-    <div class="container">
+
+    <main class="container">
+
         <h1>Tech Solutions Lebanon</h1>
-        <p>Ask our AI assistant about our services and pricing.</p>
 
-        <form method="POST">
-            <textarea
+        <p class="subtitle">
+            Ask our AI assistant about our services and pricing.
+        </p>
+
+        <form method="POST" action="/">
+
+            <label for="question">
+                Your question
+            </label>
+
+            <input
+                type="text"
+                id="question"
                 name="question"
-                rows="4"
-                placeholder="Ask your question..."
+                placeholder="Ask us something..."
+                value="{{ question }}"
                 required
-            >{{ question }}</textarea>
+            >
 
-            <button type="submit">Ask AI Assistant</button>
+            <button type="submit">
+                Send
+            </button>
+
         </form>
 
         {% if answer %}
-        <div class="answer">
-            <strong>AI Assistant:</strong>
-            <br><br>
-            {{ answer }}
-        </div>
+
+            <section class="answer">
+
+                <strong>Answer:</strong>
+
+                <p>{{ answer }}</p>
+
+            </section>
+
         {% endif %}
-    </div>
+
+    </main>
+
 </body>
+
 </html>
 """
 
-# 7. Website route
+
+# ==========================================
+# 9. MAIN FLASK ROUTE
+# ==========================================
+
 @app.route("/", methods=["GET", "POST"])
 def home():
 
@@ -187,86 +279,160 @@ def home():
 
     if request.method == "POST":
 
-        question = request.form.get("question", "").strip()
+        question = request.form.get(
+            "question", ""
+        ).strip()
 
         if question:
 
             try:
-                # Retrieve relevant document chunks
-               print("STEP A: Starting query embedding", flush=True)
 
-query_embedding = embeddings.embed_query(question)
+                # STEP A: Generate query embedding
 
-print("STEP A2: Query embedding generated", flush=True)
+                print(
+                    "STEP A: Starting query embedding",
+                    flush=True
+                )
 
-results = vector_store.similarity_search_by_vector(
-    query_embedding,
-    k=2
-)
+                query_embedding = embeddings.embed_query(
+                    question
+                )
 
-print("STEP B: Similarity search completed", flush=True)
+                print(
+                    "STEP A2: Query embedding generated",
+                    flush=True
+                )
+
+
+                # STEP B: Retrieve relevant document chunks
+
+                results = vector_store.similarity_search_by_vector(
+                    query_embedding,
+                    k=2,
+                )
+
+                print(
+                    "STEP B: Similarity search completed",
+                    flush=True
+                )
+
+
+                # STEP C: Build context and prompt
 
                 context = "\n\n".join(
                     document.page_content
                     for document in results
                 )
 
-                # Create prompt
-                prompt = f"""
-You are the customer support assistant for Tech Solutions Lebanon.
+                if not context.strip():
 
-Answer using ONLY the information in the company context.
-
-If the answer is unavailable, say:
-"I don't have that information in my company knowledge base."
-
-Do not invent prices, services, policies, or contact information.
-
-Company context:
-{context}
-
-Customer question:
-{question}
-
-Answer:
-"""
-
-                # Generate answer
-                print("STEP C: Sending prompt to Gemini", flush=True)
-                response = llm.invoke(prompt)
-                print("STEP D: Gemini responded", flush=True)
-                content = response.content
-
-                # Convert response into clean text
-                if isinstance(content, str):
-                    answer = content
-
-                elif isinstance(content, list):
-                    text_parts = []
-
-                    for item in content:
-                        if isinstance(item, dict) and item.get("type") == "text":
-                            text_parts.append(item.get("text", ""))
-                        elif isinstance(item, str):
-                            text_parts.append(item)
-
-                    answer = "\n".join(text_parts).strip()
+                    answer = FALLBACK_ANSWER
 
                 else:
-                    answer = str(content)
 
-            except Exception as e:
-                print(f"Error: {e}")
-                answer = "Sorry, something went wrong. Please try again."
+                    prompt = f"""
+You are the customer support assistant
+for Tech Solutions Lebanon.
+
+Answer the customer's question using ONLY
+the information in the COMPANY KNOWLEDGE BASE below.
+
+RULES:
+
+- Do not invent information.
+- Do not assume prices, services, policies,
+  or contact details.
+- Only use information explicitly supported
+  by the knowledge base.
+- If the answer is not available, reply exactly:
+
+"I don't have that information in my company knowledge base."
+
+- Keep your answer clear, polite, and concise.
+
+COMPANY KNOWLEDGE BASE:
+
+{context}
+
+CUSTOMER QUESTION:
+
+{question}
+
+ANSWER:
+"""
+
+                    # STEP D: Generate Gemini response
+
+                    print(
+                        "STEP C: Sending question to Gemini",
+                        flush=True
+                    )
+
+                    response = chat_model.invoke(prompt)
+
+                    print(
+                        "STEP D: Gemini response received",
+                        flush=True
+                    )
+
+                    content = response.content
+
+                    if isinstance(content, str):
+
+                        answer = content.strip()
+
+                    elif isinstance(content, list):
+
+                        answer = "\n".join(
+                            item.get("text", "")
+                            if isinstance(item, dict)
+                            else str(item)
+                            for item in content
+                        ).strip()
+
+                    else:
+
+                        answer = str(content).strip()
+
+
+            except Exception:
+
+                app.logger.exception(
+                    "Error while processing the question."
+                )
+
+                answer = (
+                    "Sorry, something went wrong while "
+                    "answering your question. Please try again."
+                )
+
 
     return render_template_string(
-        HTML,
+        HTML_PAGE,
         question=question,
-        answer=answer
+        answer=answer,
     )
 
 
-# 8. Start application
+# ==========================================
+# 10. HEALTH CHECK ROUTE
+# ==========================================
+
+@app.route("/health", methods=["GET"])
+def health():
+
+    return {"status": "ok"}, 200
+
+
+# ==========================================
+# 11. START FLASK SERVER
+# ==========================================
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+
+    port = int(os.environ.get("PORT", "5000"))
+
+    app.run(
+        host="0.0.0.0",
+        port=port,
+    )
