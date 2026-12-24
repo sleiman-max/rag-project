@@ -1,4 +1,4 @@
-
+import numpy as np
 import os
 import logging
 from pathlib import Path
@@ -359,11 +359,44 @@ def home():
                 flush=True,
             )
 
-            search_results = vector_store._collection.query(
-                query_embeddings=[query_embedding],
-                n_results=2,
-                include=["documents", "distances"],
-            )
+# Retrieve stored documents and embeddings without using ChromaDB's query()
+stored_data = vector_store._collection.get(
+    include=["documents", "embeddings"]
+)
+
+stored_embeddings = np.asarray(
+    stored_data["embeddings"],
+    dtype=np.float32
+)
+
+query_vector = np.asarray(query_embedding, dtype=np.float32)
+
+# Calculate cosine similarity
+denominators = (
+    np.linalg.norm(stored_embeddings, axis=1)
+    * np.linalg.norm(query_vector)
+)
+
+similarities = np.divide(
+    stored_embeddings @ query_vector,
+    denominators,
+    out=np.zeros_like(denominators),
+    where=denominators != 0
+)
+
+# Select the two most relevant documents
+top_indices = np.argsort(similarities)[::-1][:2]
+
+retrieved_documents = [
+    stored_data["documents"][int(i)]
+    for i in top_indices
+    if stored_data["documents"][int(i)]
+]
+
+app.logger.info(
+    "STEP B2: Manual similarity search completed. Retrieved %s documents.",
+    len(retrieved_documents)
+)
 
             print(
                 "STEP B2: Direct ChromaDB query completed",
