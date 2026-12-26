@@ -31,6 +31,34 @@ if not GOOGLE_API_KEY:
     raise ValueError("GOOGLE_API_KEY is missing.")
 
 app = Flask(__name__)
+import time
+from flask import g
+
+@app.before_request
+def log_request_start():
+    g.request_start_time = time.perf_counter()
+    app.logger.info(
+        "REQUEST START: %s %s",
+        request.method,
+        request.path
+    )
+
+@app.after_request
+def log_request_end(response):
+    start_time = getattr(g, "request_start_time", None)
+
+    if start_time is not None:
+        duration = time.perf_counter() - start_time
+
+        app.logger.info(
+            "REQUEST END: %s %s | Status: %s | Duration: %.3fs",
+            request.method,
+            request.path,
+            response.status_code,
+            duration
+        )
+
+    return response
 logging.basicConfig(level=logging.INFO)
 
 
